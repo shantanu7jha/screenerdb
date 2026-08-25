@@ -1,0 +1,6 @@
+# Normalise line endings so Windows checkouts don't produce noisy diffs,
+# and so the shell steps in GitHub Actions (which run on Linux) get LF.
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.html -text
+*.xlsx binary

@@ -1,0 +1,6 @@
+httpx[http2]>=0.27
+selectolax>=0.3.21
+duckdb>=1.1
+PyYAML>=6
+openpyxl>=3.1        # only needed by scripts/probe_api.py to inspect the export
+keyring>=25          # stores your screener.in login in Windows Credential Manager

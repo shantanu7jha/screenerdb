@@ -1,0 +1,52 @@
+# ---------------------------------------------------------------------------
+# screenerdb - collects everything screener.in exposes, into DuckDB
+#
+# Pacing is ADAPTIVE. These are starting points, not fixed rates: the collector
+# raises its own rate while responses stay clean and halves it the instant it
+# sees a 429. Measured on 2026-08-21: 3.0 req/s at 6 concurrent produced 20x
+# HTTP 429 in a single run; 0.83 req/s sequential produced none.
+# ---------------------------------------------------------------------------
+
+storage:
+  db_path: data/screener.duckdb
+  state_dir: data/state          # session cookies, so re-runs don't re-login
+  raw_dir: data/raw
+  keep_raw: true
+
+identity:
+  # Put a real address here. An identifiable client is treated very differently
+  # from an anonymous one if anybody looks at the logs.
+  user_agent: "screenerdb/2.0 (personal research; contact: shantanu7jha@gmail.com)"
+
+pacing:
+  start_rate: 0.5          # req/s at the start of a run; earns its way up
+  min_rate: 0.15
+  max_rate: 2.5            # stays under the measured 429 threshold
+  concurrency: 3
+  timeout: 30
+  connect_timeout: 10
+  abort_after_failures: 12  # consecutive failures => assume IP block, stop cleanly
+
+scope:
+  consolidated: true       # /company/X/consolidated/
+  standalone: false        # also /company/X/  -- doubles the run
+
+  # --- CONFIGURED PROFILE: "core + prices + export" -----------------------
+  # ~28,000 requests, roughly 3 hours on the first pass. Gives every statement,
+  # shareholding, growth, ratios, documents, taxonomy, full daily price history,
+  # AND the Excel export's absolute expense components.
+  #
+  # Turning collect_schedules on adds ~118,600 requests (~19h total). It is the
+  # single most expensive thing here; leave it off until the rest has landed,
+  # then flip it and re-run `collect` -- nothing already done is repeated.
+  collect_schedules: false   # the "+" sub-line-items, as PERCENTAGES
+  collect_investors: false   # named holders; ~33k requests, turn on later
+  collect_export: true       # POST xlsx: absolute expense components (unique data)
+  collect_prices: true       # daily close, volume, delivery %, DMA50/200
+  collect_peers: true
+  collect_segments: true     # auto-disables itself: values need premium
+  investor_classifications: [promoters, foreign_institutions, domestic_institutions]
+  price_days_initial: 10000
+
+limits:
+  max_requests_per_run: 0  # 0 = unlimited; or use `collect --budget N`

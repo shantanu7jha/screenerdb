@@ -1,0 +1,112 @@
+name: collect
+
+# One reusable job, driven by the `job` input. The schedules below call it with
+# different arguments, so the collection logic lives in exactly one place.
+#
+# IMPORTANT: GitHub runners use Azure datacenter IPs. screener.in rate-limits
+# aggressively and may refuse them outright. The preflight step below fails the
+# run loudly if that happens, rather than letting a job "succeed" having
+# collected nothing.
+
+on:
+  schedule:
+    # Times are UTC. IST is UTC+5:30.
+    - cron: "45 13 * * 1-5"   # 19:15 IST, weekdays -- prices, after market close
+    - cron: "30 19 * * 6"     # 01:00 IST Sunday   -- pages (the weekly sweep)
+    - cron: "0 20 1 * *"      # 01:30 IST, 2nd     -- peers, monthly
+  workflow_dispatch:
+    inputs:
+      job:
+        description: which refresh job to run
+        type: choice
+        options: [prices, pages, export, peers, investors, all]
+        default: prices
+      budget:
+        description: max requests this run (0 = unlimited)
+        default: "0"
+
+concurrency:
+  # Never let two collectors write to the warehouse at once.
+  group: screenerdb-collect
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350        # GitHub's hard ceiling is 360
+    env:
+      SCREENER_EMAIL: ${{ secrets.SCREENER_EMAIL }}
+      SCREENER_PASSWORD: ${{ secrets.SCREENER_PASSWORD }}
+      MOTHERDUCK_TOKEN: ${{ secrets.MOTHERDUCK_TOKEN }}
+      MOTHERDUCK_DATABASE: ${{ vars.MOTHERDUCK_DATABASE || 'screener' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Decide which job this run is
+        id: which
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "job=${{ inputs.job }}" >> "$GITHUB_OUTPUT"
+            echo "budget=${{ inputs.budget }}" >> "$GITHUB_OUTPUT"
+          else
+            case "${{ github.event.schedule }}" in
+              "45 13 * * 1-5") echo "job=prices" >> "$GITHUB_OUTPUT" ;;
+              "30 19 * * 6")   echo "job=pages"  >> "$GITHUB_OUTPUT" ;;
+              "0 20 1 * *")    echo "job=peers"  >> "$GITHUB_OUTPUT" ;;
+              *)               echo "job=prices" >> "$GITHUB_OUTPUT" ;;
+            esac
+            echo "budget=0" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Preflight -- can this runner reach screener.in at all?
+        run: |
+          # A datacenter IP being silently blocked is the single most likely way
+          # this pipeline fails, and it looks like success if unchecked.
+          code=$(curl -s -o /dev/null -w "%{http_code}" --max-time 25 \
+                 -A "screenerdb/2.0 (scheduled; contact: ${SCREENER_EMAIL})" \
+                 https://www.screener.in/robots.txt || true)
+          echo "robots.txt -> HTTP $code"
+          if [ "$code" != "200" ]; then
+            echo "::error::screener.in did not answer this runner (HTTP $code)."
+            echo "::error::GitHub's Azure IP ranges are most likely blocked."
+            echo "::error::Move these jobs to a VPS, or run them locally."
+            exit 1
+          fi
+
+      - name: Verify the warehouse is reachable
+        run: python -m screenerdb status | head -20
+
+      - name: Plan the refresh
+        run: python -m screenerdb refresh "${{ steps.which.outputs.job }}"
+
+      - name: Collect
+        run: |
+          python -m screenerdb --progress plain collect \
+            --budget "${{ steps.which.outputs.budget }}" \
+            --log-dir run-logs
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "### screenerdb — ${{ steps.which.outputs.job }}"
+            echo '```'
+            python -m screenerdb status | head -40
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ steps.which.outputs.job }}-${{ github.run_number }}
+          path: run-logs/
+          retention-days: 14

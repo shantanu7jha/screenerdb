@@ -1,0 +1,19 @@
+# The warehouse lives in MotherDuck, never in git (1.6 GB and growing)
+data/
+*.duckdb
+*.duckdb.wal
+*.xlsx
+*.csv
+# ...but the small test fixtures are worth keeping
+!tests/fixtures/*.xlsx
+!tests/fixtures/*.csv
+run-logs/
+_archive_v1/
+
+# Never commit credentials
+.env
+config.local.yaml
+
+__pycache__/
+*.pyc
+.venv/
