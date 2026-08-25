@@ -51,6 +51,8 @@ class Runner:
         self.stop = False
         # consecutive non-workbook export replies; reset by any success
         self._export_misses = 0
+        # loaded once per run; one query instead of one per company
+        self._states = None
 
     # ------------------------------------------------------------------
     # planning
@@ -231,7 +233,9 @@ class Runner:
         if c.company_id is None:
             raise ValueError("no company id on page")
 
-        prior = self.db.get_state(c.company_id, c.consolidated)
+        if self._states is None:
+            self._states = self.db.all_states()
+        prior = self._states.get((c.company_id, c.consolidated))
         changed = prior is None or prior["fingerprint"] != c.fingerprint
 
         if changed:
@@ -256,6 +260,9 @@ class Runner:
             c.latest_quarter)
         self.db.set_state(c.company_id, c.consolidated, c.slug, c.fingerprint,
                           changed, streak, nxt, c.latest_quarter, self.now)
+        self._states[(c.company_id, c.consolidated)] = {
+            "fingerprint": c.fingerprint, "unchanged_streak": streak,
+            "next_check_date": nxt, "latest_quarter": c.latest_quarter}
 
     def _on_schedule(self, task, reply) -> None:
         p = task["params"]
@@ -416,6 +423,7 @@ class Runner:
                     *(self._guarded(t) for t in batch), return_exceptions=True)
                 spent += len(batch)
 
+                finished = []
                 for t, res in zip(batch, results):
                     if isinstance(res, Blocked):
                         log.error("%s", res)
@@ -423,9 +431,13 @@ class Runner:
                         break
                     if isinstance(res, BaseException):
                         self.counts["failed"] += 1
-                        self.db.finish(t["task_id"], "failed", error=repr(res))
+                        finished.append((t["task_id"], "failed", repr(res)))
                     else:
                         self.counts["done"] += 1
+                        if res != "handled":
+                            finished.append((t["task_id"], "done", None))
+                # one statement for the whole batch, not one per request
+                self.db.finish_many(finished)
 
                 # the queue grows as company pages spawn follow-ups
                 bar.total = self.db.pending_count() + self.counts["done"] + self.counts["failed"]
@@ -467,11 +479,11 @@ class Runner:
             # An auth-gated endpoint: cancel the rest of its kind rather than
             # spend thousands of requests collecting registration pages.
             self._disable(task["kind"], "requires a logged-in screener.in session")
-            self.db.finish(task["task_id"], "auth", error="login required")
-            return
+            self.db.finish_many([(task["task_id"], "auth", "login required")])
+            return "handled"
         except Blocked:
             raise
-        self.db.finish(task["task_id"], "done")
+        return None
 
 
 def _q(s: str) -> str:

@@ -52,20 +52,21 @@ def _prices(db: DB, cfg, today: date, limit) -> dict:
     last = db.last_price_dates()
     rows = db.q("""SELECT t.task_id, t.company_id FROM tasks t
                    WHERE t.kind = 'chart'""").fetchall()
-    ids, updated = [], 0
+    # Build every URL first, then write them all in one statement. Doing this
+    # row by row cost 8,003 round trips and six minutes against MotherDuck.
+    pairs, ids = [], []
     for tid, cid in rows:
         seen = last.get(int(cid)) if cid is not None else None
         days = (cfg.price_days_initial if seen is None
                 else max(7, (today - seen).days + cfg.price_days_pad))
         if seen is not None and (today - seen).days <= 0:
             continue                      # already current
-        db.q("UPDATE tasks SET url = ? WHERE task_id = ?",
-             [ep.url("chart", company_id=int(cid), metrics=ep.CHART_METRICS,
-                     days=days), tid])
+        pairs.append((tid, ep.url("chart", company_id=int(cid),
+                                  metrics=ep.CHART_METRICS, days=days)))
         ids.append(tid)
-        updated += 1
-        if limit and updated >= limit:
+        if limit and len(ids) >= limit:
             break
+    db.bulk_set_urls(pairs)
     db.requeue(ids)
     return {"job": "prices", "queued": len(ids),
             "note": "days= narrowed to the gap since the last stored price"}

@@ -244,6 +244,12 @@ class DB:
         """
         uri = str(path)
         if uri.startswith("md:"):
+            import os
+            if not os.environ.get("MOTHERDUCK_TOKEN"):
+                from .config import load_motherduck_token
+                tok = load_motherduck_token()
+                if tok:
+                    os.environ["MOTHERDUCK_TOKEN"] = tok
             self.con = duckdb.connect(uri)
             self.cloud = True
         else:
@@ -323,6 +329,77 @@ class DB:
                    last_error = ?, attempts = attempts + 1, updated_at = ?
                WHERE task_id = ?""",
             [status, content_hash, (error or "")[:400], datetime.now(), task_id_])
+
+    def bulk_set_urls(self, pairs) -> int:
+        """Rewrite many task URLs in ONE statement.
+
+        The obvious loop of single-row UPDATEs is fine against a local file and
+        ruinous against a network database: 8,003 of them took over six minutes
+        on MotherDuck and exhausted the daily compute allowance. One statement
+        with a VALUES join does the same work in a single round trip.
+        """
+        pairs = list(pairs)
+        if not pairs:
+            return 0
+        CHUNK = 2000
+        for i in range(0, len(pairs), CHUNK):
+            chunk = pairs[i:i + CHUNK]
+            values = ", ".join(["(?, ?)"] * len(chunk))
+            flat = [v for pair in chunk for v in pair]
+            self.con.execute(
+                f"UPDATE tasks SET url = v.new_url "
+                f"FROM (VALUES {values}) AS v(tid, new_url) "
+                f"WHERE tasks.task_id = v.tid", flat)
+        return len(pairs)
+
+    def finish_many(self, results) -> int:
+        """Mark many tasks finished in one statement per status group.
+
+        Previously one UPDATE per completed request -- another 8,000 round trips
+        per run once the warehouse moved off local disk.
+        """
+        results = list(results)
+        if not results:
+            return 0
+        by_status: dict[str, list[str]] = {}
+        errors: list[tuple[str, str]] = []
+        for task_id_, status, error in results:
+            by_status.setdefault(status, []).append(task_id_)
+            if error:
+                errors.append((task_id_, error[:400]))
+        now = datetime.now()
+        for status, ids in by_status.items():
+            CHUNK = 2000
+            for i in range(0, len(ids), CHUNK):
+                chunk = ids[i:i + CHUNK]
+                marks = ", ".join("?" * len(chunk))
+                self.con.execute(
+                    f"UPDATE tasks SET status = ?, attempts = attempts + 1, "
+                    f"updated_at = ? WHERE task_id IN ({marks})",
+                    [status, now, *chunk])
+        if errors:
+            values = ", ".join(["(?, ?)"] * len(errors))
+            flat = [v for pair in errors for v in pair]
+            self.con.execute(
+                f"UPDATE tasks SET last_error = v.err "
+                f"FROM (VALUES {values}) AS v(tid, err) "
+                f"WHERE tasks.task_id = v.tid", flat)
+        return len(results)
+
+    def all_states(self) -> dict:
+        """Every company's refresh state, in one query.
+
+        Fetching it per company was one more round trip per request.
+        """
+        return {
+            (int(r[0]), bool(r[1])): {"fingerprint": r[2],
+                                      "unchanged_streak": r[3] or 0,
+                                      "next_check_date": r[4],
+                                      "latest_quarter": r[5]}
+            for r in self.q("""SELECT company_id, consolidated, fingerprint,
+                                      unchanged_streak, next_check_date, latest_quarter
+                               FROM company_state""").fetchall()
+        }
 
     def queue_stats(self) -> dict[str, int]:
         return {r[0]: r[1] for r in

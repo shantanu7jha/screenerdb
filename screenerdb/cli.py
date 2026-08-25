@@ -164,6 +164,8 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("--set", nargs=2, metavar=("EMAIL", "PASSWORD"),
                     help="save to Windows Credential Manager")
     sp.add_argument("--clear", action="store_true")
+    sp.add_argument("--motherduck", metavar="TOKEN",
+                    help="store your MotherDuck token alongside the login")
     sp = sub.add_parser("refresh", help="queue only the work that is actually due")
     sp.add_argument("job", choices=list(refreshmod.JOBS) + ["all"])
     sp.add_argument("--limit", type=int)
@@ -220,6 +222,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "login":
+        if args.motherduck:
+            cfgmod.save_motherduck_token(args.motherduck)
+            print("MotherDuck token saved to Windows Credential Manager")
+            return 0
         if args.clear:
             cfgmod.clear_credentials()
             print("credentials cleared")
@@ -234,6 +240,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"email    : {cfg.email}")
         print(f"password : {'*' * len(cfg.password or '')} "
               f"({len(cfg.password or '')} chars, from Windows Credential Manager)")
+        md = cfgmod.load_motherduck_token()
+        print(f"motherduck token : {'stored (' + str(len(md)) + ' chars)' if md else 'NOT SET'}")
         return asyncio.run(_verify_login(cfg))
 
     if args.command == "status":

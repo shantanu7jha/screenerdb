@@ -24,22 +24,27 @@ sys.path.insert(0, str(ROOT))
 
 import duckdb  # noqa: E402
 
-from screenerdb.config import load  # noqa: E402
+from screenerdb.config import load, load_motherduck_token  # noqa: E402
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--database", default="screener",
                     help="MotherDuck database name to create/replace")
+    ap.add_argument("--resume", action="store_true",
+                    help="skip tables whose row count already matches remotely")
     ap.add_argument("--verify-only", action="store_true",
                     help="just compare row counts, upload nothing")
     args = ap.parse_args()
 
-    token = os.environ.get("MOTHERDUCK_TOKEN")
+    token = load_motherduck_token()
     if not token:
         print("MOTHERDUCK_TOKEN is not set.")
         print("Get one at https://app.motherduck.com -> Settings -> Access Tokens, then:")
-        print('   setx MOTHERDUCK_TOKEN "..."      (reopen PowerShell afterwards)')
+        print("Then store it once (no PowerShell restart needed):")
+        print('   python -m screenerdb login --motherduck "paste-token-here"')
+        print("Or, for this session only:")
+        print('   $env:MOTHERDUCK_TOKEN = "paste-token-here"')
         return 1
 
     cfg = load()
@@ -59,9 +64,45 @@ def main() -> int:
         started = time.monotonic()
         con.execute(f"CREATE DATABASE IF NOT EXISTS {args.database}")
         con.execute(f"ATTACH '{local_path}' AS local_db (READ_ONLY)")
-        con.execute(f"COPY FROM DATABASE local_db TO {args.database}")
+
+        # Table by table, rather than a single COPY FROM DATABASE. That form
+        # prints nothing for the whole upload, so twenty silent minutes are
+        # indistinguishable from a hang -- and a failure means starting over from
+        # nothing. Here each table reports as it lands, and --resume skips
+        # whatever already matches.
+        local = duckdb.connect(str(local_path), read_only=True)
+        counts = {t: local.execute(f'SELECT count(*) FROM "{t}"').fetchone()[0]
+                  for t in tables}
+        total_rows = max(sum(counts.values()), 1)
+        done_rows = 0
+
+        # smallest first, so problems surface in seconds rather than after the
+        # 19.5M-row prices table
+        for t in sorted(tables, key=lambda x: counts[x]):
+            n = counts[t]
+            if args.resume:
+                try:
+                    have = con.execute(
+                        f'SELECT count(*) FROM {args.database}."{t}"').fetchone()[0]
+                    if have == n:
+                        done_rows += n
+                        print(f"  {t:<18} {n:>12,}  already there, skipped")
+                        continue
+                except Exception:
+                    pass
+            t0 = time.monotonic()
+            con.execute(f'CREATE OR REPLACE TABLE {args.database}."{t}" AS '
+                        f'SELECT * FROM local_db.main."{t}"')
+            dt = max(time.monotonic() - t0, 0.001)
+            done_rows += n
+            elapsed = max(time.monotonic() - started, 0.001)
+            eta = (total_rows - done_rows) / max(done_rows / elapsed, 1.0)
+            print(f"  {t:<18} {n:>12,} rows in {dt:>6.1f}s "
+                  f"({n / dt:>9,.0f}/s)  {100.0 * done_rows / total_rows:5.1f}%  "
+                  f"eta {eta / 60:4.1f}m")
+        local.close()
         con.execute("DETACH local_db")
-        print(f"\nuploaded in {time.monotonic() - started:.0f}s")
+        print(f"\nuploaded in {(time.monotonic() - started) / 60:.1f} minutes")
 
     print("\nverifying row counts (local -> remote)")
     local = duckdb.connect(str(local_path), read_only=True)

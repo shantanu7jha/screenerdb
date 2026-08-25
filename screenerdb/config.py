@@ -57,6 +57,20 @@ class Config:
     email: str | None = field(default=None)
     password: str | None = field(default=None)
 
+    def ensure_motherduck_env(self) -> bool:
+        """DuckDB's motherduck extension reads MOTHERDUCK_TOKEN from the env.
+
+        Copy it out of the credential store into the environment just before
+        connecting, so a stored token works exactly like an exported one.
+        """
+        if not self.motherduck:
+            return False
+        token = load_motherduck_token()
+        if token:
+            os.environ["MOTHERDUCK_TOKEN"] = token
+            return True
+        return False
+
     @property
     def db_uri(self) -> str:
         """Where the warehouse lives: a MotherDuck database or a local file.
@@ -107,6 +121,27 @@ def load_credentials() -> tuple[str | None, str | None]:
         return stored_email, password or keyring.get_password(KEYRING_SERVICE, stored_email)
     except Exception:
         return email, password
+
+
+def load_motherduck_token() -> str | None:
+    """MOTHERDUCK_TOKEN from the environment, else Windows Credential Manager.
+
+    The environment wins so GitHub Actions (which injects it as a Secret) needs
+    no local state, while on your own machine it is stored once and forgotten.
+    """
+    token = os.environ.get("MOTHERDUCK_TOKEN")
+    if token:
+        return token
+    try:
+        import keyring
+        return keyring.get_password(KEYRING_SERVICE, "__motherduck__")
+    except Exception:
+        return None
+
+
+def save_motherduck_token(token: str) -> None:
+    import keyring
+    keyring.set_password(KEYRING_SERVICE, "__motherduck__", token)
 
 
 def save_credentials(email: str, password: str) -> None:
