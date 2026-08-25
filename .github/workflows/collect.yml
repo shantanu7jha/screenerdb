@@ -90,9 +90,10 @@ jobs:
 
       - name: Collect
         run: |
-          python -m screenerdb --progress plain collect \
-            --budget "${{ steps.which.outputs.budget }}" \
-            --log-dir run-logs
+          # --progress and --log-dir are top-level flags: argparse requires them
+          # BEFORE the subcommand, and rejects the run outright otherwise.
+          python -m screenerdb --progress plain --log-dir run-logs \
+            collect --budget "${{ steps.which.outputs.budget }}"
 
       - name: Summary
         if: always()

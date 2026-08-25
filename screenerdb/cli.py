@@ -146,6 +146,32 @@ def _status(cfg) -> int:
     return 0
 
 
+# Global flags that take a value, and may legitimately appear after the
+# subcommand because that reads naturally.
+_GLOBAL_VALUE_FLAGS = {"--log-dir", "--progress", "-c", "--config"}
+_GLOBAL_BOOL_FLAGS = {"-v", "--verbose"}
+
+
+def _hoist_global_flags(argv: list[str]) -> list[str]:
+    """Move global flags ahead of the subcommand, wherever the user put them."""
+    head, tail, i = [], [], 0
+    while i < len(argv):
+        a = argv[i]
+        if a in _GLOBAL_VALUE_FLAGS and i + 1 < len(argv):
+            head += [a, argv[i + 1]]
+            i += 2
+        elif a.split("=")[0] in _GLOBAL_VALUE_FLAGS and "=" in a:
+            head.append(a)
+            i += 1
+        elif a in _GLOBAL_BOOL_FLAGS:
+            head.append(a)
+            i += 1
+        else:
+            tail.append(a)
+            i += 1
+    return head + tail
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="screenerdb", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -179,6 +205,11 @@ def main(argv: list[str] | None = None) -> int:
     sp.add_argument("sql")
     sp.add_argument("--csv")
 
+    # Accept the global flags in either position. argparse normally demands
+    # `screenerdb --log-dir X collect`, and rejects `screenerdb collect
+    # --log-dir X` with "unrecognized arguments" -- an easy trap that failed a
+    # scheduled run. Pull any trailing global flags to the front first.
+    argv = _hoist_global_flags(list(sys.argv[1:] if argv is None else argv))
     args = p.parse_args(argv)
     cfg = cfgmod.load(args.config)
     _logging(args.verbose, args.log_dir)
